@@ -71,11 +71,12 @@ except ImportError:
 
 # ----------------------------------------------------------------------------
 # Settings - these EXACTLY match how the model was trained in the Colab
-# notebook (Onion_Grading_Step1). Do not change these three lines.
+# notebook (Onion_Grading_Step2_Defect_Types). Do not change these lines.
 # ----------------------------------------------------------------------------
 IMG_SIZE = 224                                  # model was trained on 224x224 photos
-MODEL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "onion_model.tflite")  # model file, same folder
-CLASS_NAMES = ["healthy", "unhealthy"]          # 0 = healthy, 1 = unhealthy (as in training)
+MODEL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "onion_defect_model.tflite")  # model file, same folder
+CLASS_NAMES = ["molded", "normal", "rotten", "sprouted"]   # 4-class model (Step 2 notebook, alphabetical folder order)
+DISPLAY_NAMES = {"normal": "Healthy", "molded": "Black mold", "rotten": "Rotten", "sprouted": "Sprouted"}
 
 # Load the AI model once, when the website starts
 print("Loading the onion model, please wait...")
@@ -161,7 +162,7 @@ PAGE = """
 {% if result %}
 <section class="report {{ css_class }}" aria-labelledby="result-title" aria-live="polite">
 <p class="report-label">Assessment complete</p>
-<div class="result-top"><img class="preview" src="data:image/jpeg;base64,{{ photo_b64 }}" alt="Uploaded onion used for this assessment"><div class="result-copy"><h3 class="grade" id="result-title">{{ result }}</h3><p class="result-description">{% if css_class == 'good' %}The model predicts a healthy onion.{% else %}The model predicts an unhealthy onion.{% endif %}</p></div></div>
+<div class="result-top"><img class="preview" src="data:image/jpeg;base64,{{ photo_b64 }}" alt="Uploaded onion used for this assessment"><div class="result-copy"><h3 class="grade" id="result-title">{{ result }}</h3><p class="result-description">{% if css_class == 'good' %}The model predicts a healthy onion.{% else %}The model detects: <strong>{{ grade }}</strong>. This onion is unhealthy.{% endif %}</p></div></div>
 <div class="confidence-label"><span>Model confidence</span><strong>{{ confidence }}%</strong></div><div class="bar" role="progressbar" aria-label="Prediction confidence" aria-valuenow="{{ confidence }}" aria-valuemin="0" aria-valuemax="100"><span style="width: {{ confidence }}%"></span></div>
 {% if heat_b64 %}<div class="cam"><p class="cam-title">Why this grade? Heatmap</p><figure class="cam-pair"><figure><img src="data:image/jpeg;base64,{{ base_b64 }}" alt="Onion photo as the model sees it"><figcaption>Photo</figcaption></figure><figure><img src="data:image/jpeg;base64,{{ heat_b64 }}" alt="Heatmap over the onion photo"><figcaption>Heatmap</figcaption></figure></figure><p class="cam-note">Highlighted areas show where the AI looked to decide. Covering the warm parts changes the result most.</p></div>{% endif %}
 {% if saved %}<p class="saved-note">Saved to <a href="/history">My History</a>.</p>{% endif %}
@@ -173,17 +174,17 @@ PAGE = """
 </section>
 </section>
 <section id="model" class="about" aria-labelledby="model-title">
-<div class="section-head"><div><p class="eyebrow" style="margin-bottom:9px">Behind the prediction</p><h2 id="model-title">Small image. Deep learning.</h2></div><p>A two-class image classifier that learns visual patterns to distinguish healthy and unhealthy onions.</p></div>
+<div class="section-head"><div><p class="eyebrow" style="margin-bottom:9px">Behind the prediction</p><h2 id="model-title">Small image. Deep learning.</h2></div><p>A deep-learning image classifier that learns visual patterns to tell healthy onions from three defect types.</p></div>
 <div class="features">
 <article class="feature"><span class="feature-number">01 / ARCHITECTURE</span><h3>Built on MobileNetV2</h3><p>A convolutional neural network processes each photo at 224 &#215; 224 pixels using the same preprocessing used during training.</p></article>
 <article class="feature"><span class="feature-number">02 / EVALUATION</span><h3>Tested on unseen photos</h3><p>The trained model achieved 95.8% test accuracy across 1,203 unseen photos. This is a test-set result, not a promise for every photo.</p></article>
-<article class="feature"><span class="feature-number">03 / OUTPUT</span><h3>Two classes. A clear score.</h3><p>Each assessment predicts Healthy or Unhealthy and displays a confidence score for that class alongside your photo.</p></article>
+<article class="feature"><span class="feature-number">03 / OUTPUT</span><h3>Four types. A clear score.</h3><p>Each assessment says Healthy or the exact defect - Black mold, Rotten or Sprouted - with a confidence score alongside your photo.</p></article>
 </div>
 <p class="limits">Project scope: image-based classification only. This version does not identify individual defects, assign commercial grades, or certify that an onion is safe to eat.</p>
 </section>
 </main>
 </div>
-<footer class="footer"><div class="wrap"><div class="footer-inner"><div><strong>Created by Chirag Patel</strong><p>D.N.P College of Engineering (DBATU)</p></div><div class="footer-guide">Guide: Prof. V.S. Mahajan<br>AI-Based Quality Assessment and Grading of Onions</div></div></div></footer>
+<footer class="footer"><div class="wrap"><div class="footer-inner"><div><strong>Created by Chirag, Ritesh, Rupesh &amp; Bhavesh</strong><p>D.N.P College of Engineering (DBATU)</p></div><div class="footer-guide">Guide: Prof. V.S. Mahajan<br>AI-Based Quality Assessment and Grading of Onions</div></div></div></footer>
 <script>
 // Progressive enhancement only. Uploading and grading also work without JavaScript.
 const photo = document.getElementById('photo');
@@ -308,7 +309,7 @@ _SHELL_TOP = """<!DOCTYPE html>
 _SHELL_BOTTOM = """
 </main>
 </div>
-<footer class="footer"><div class="wrap"><div class="footer-inner"><div><strong>Created by Chirag Patel</strong><p>D.N.P College of Engineering (DBATU)</p></div><div class="footer-guide">Guide: Prof. V.S. Mahajan<br>AI-Based Quality Assessment and Grading of Onions</div></div></div></footer>
+<footer class="footer"><div class="wrap"><div class="footer-inner"><div><strong>Created by Chirag, Ritesh, Rupesh &amp; Bhavesh</strong><p>D.N.P College of Engineering (DBATU)</p></div><div class="footer-guide">Guide: Prof. V.S. Mahajan<br>AI-Based Quality Assessment and Grading of Onions</div></div></div></footer>
 <script>if("serviceWorker" in navigator){window.addEventListener("load",function(){navigator.serviceWorker.register("/sw.js").catch(function(){});});}</script>
 </body>
 </html>
@@ -461,14 +462,13 @@ OCC_STRIDE = 32       # step between patches -> 6 x 6 = 36 extra checks
 OCC_MAX_SECONDS = 40  # give up on the heatmap if the server is too slow
 
 
-def compute_heatmap(batch, unhealthy):
+def compute_heatmap(batch, pred_index):
     """Return a 2D numpy array (values 0 to 1), or None if it cannot be made."""
     try:
         started = time.time()
 
         def score(x):
-            p = float(model.predict(x, verbose=0)[0][0])
-            return p if unhealthy else 1.0 - p      # score of the predicted class
+            return float(model.predict(x, verbose=0)[0][pred_index])  # score of the predicted class
 
         base_score = score(batch)
         total = np.zeros((IMG_SIZE, IMG_SIZE), dtype=np.float32)
@@ -565,17 +565,13 @@ def home():
         return render_template_string(PAGE,
             error="That file does not look like a photo. Please upload a JPG or PNG image.")
 
-    # The model outputs one number: the probability that the onion is UNHEALTHY
-    p_unhealthy = float(model.predict(batch, verbose=0)[0][0])
-
-    if p_unhealthy >= 0.5:
-        grade = "Unhealthy"
-        css_class = "bad"
-        confidence = p_unhealthy * 100          # how sure the model is it is unhealthy
-    else:
-        grade = "Healthy"
-        css_class = "good"
-        confidence = (1 - p_unhealthy) * 100    # how sure the model is it is healthy
+    # The model outputs 4 probabilities: molded, normal, rotten, sprouted
+    probs = model.predict(batch, verbose=0)[0]
+    pred_index = int(np.argmax(probs))
+    pred_class = CLASS_NAMES[pred_index]
+    grade = DISPLAY_NAMES[pred_class]
+    css_class = "good" if pred_class == "normal" else "bad"
+    confidence = float(probs[pred_index]) * 100     # how sure the model is of its answer
 
     # Show the uploaded photo back on the result page
     import base64
@@ -585,7 +581,7 @@ def home():
     base_b64 = heat_b64 = None
     saved = False
     try:
-        cam = compute_heatmap(batch, p_unhealthy >= 0.5)
+        cam = compute_heatmap(batch, pred_index)
         if cam is not None:
             base_b64, heat_b64, photo_thumb, heat_thumb = make_heatmap_images(image_bytes, cam)
         else:
@@ -605,7 +601,8 @@ def home():
         print("History/heatmap step skipped:", err)
 
     return render_template_string(PAGE,
-        result="Grade: " + grade,
+        result=("Grade: Healthy" if pred_class == "normal" else "Grade: Unhealthy - " + grade),
+        grade=grade,
         css_class=css_class,
         confidence=round(confidence, 1),
         photo_b64=photo_b64,

@@ -532,12 +532,12 @@ def prepare_image(image_bytes):
 
     This must match the training notebook exactly:
     - resize to 224x224
-    - scale pixels with MobileNetV2's preprocess_input (range -1 to 1)
+    - NO scaling here: the Step 2 model has MobileNetV2's preprocess_input
+      built in as its first layer, so it takes raw 0-255 pixels.
     """
     img = Image.open(io.BytesIO(image_bytes)).convert("RGB")   # open photo, force 3 color channels
     img = img.resize((IMG_SIZE, IMG_SIZE))                     # resize to 224x224
-    arr = np.asarray(img, dtype=np.float32)                    # to numbers
-    arr = arr / 127.5 - 1.0                                    # same as MobileNetV2 preprocess_input (range -1 to 1)
+    arr = np.asarray(img, dtype=np.float32)                    # to numbers (0-255, the model scales them itself)
     return np.expand_dims(arr, axis=0)                         # model expects a batch of photos
 
 

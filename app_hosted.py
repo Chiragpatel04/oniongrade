@@ -78,6 +78,114 @@ MODEL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "onion_def
 CLASS_NAMES = ["molded", "normal", "rotten", "sprouted"]   # 4-class model (Step 2 notebook, alphabetical folder order)
 DISPLAY_NAMES = {"normal": "Healthy", "molded": "Black mold", "rotten": "Rotten", "sprouted": "Sprouted"}
 
+# ----------------------------------------------------------------------------
+# Mandi price estimate.
+# Source 1 (if DATA_GOV_API_KEY is set on Render): data.gov.in daily mandi
+#           prices for Onion at Lasalgaon (India's biggest onion mandi).
+# Source 2 (no key needed): Agmarknet 2.0 public dashboard, All-India daily
+#           onion price.
+# If every source fails, the card says the price is unavailable.
+# The result is cached for 6 hours so the free tier is never rate-limited.
+# ----------------------------------------------------------------------------
+import json as _json
+import urllib.request as _urlreq
+
+PRICE_CACHE = {"data": None, "fetched_at": 0}
+PRICE_CACHE_TTL = 6 * 3600          # seconds
+
+# How much of the full mandi rate each grade fetches (estimate, for learning):
+# healthy onions get the full rate, sprouted sell at a big discount,
+# moldy onions are mostly rejected, rotten onions cannot be sold.
+GRADE_FACTORS = {"normal": 1.00, "sprouted": 0.60, "molded": 0.30, "rotten": 0.0}
+
+
+def _http_get_json(url, timeout=8):
+    req = _urlreq.Request(url, headers={"User-Agent": "Mozilla/5.0 OnionGrade-student-project"})
+    with _urlreq.urlopen(req, timeout=timeout) as resp:
+        return _json.loads(resp.read().decode("utf-8", "replace"))
+
+
+def get_mandi_price():
+    """Return dict(rate, source, date_label). Never raises."""
+    now = time.time()
+    if PRICE_CACHE["data"] and now - PRICE_CACHE["fetched_at"] < PRICE_CACHE_TTL:
+        return PRICE_CACHE["data"]
+
+    result = None
+
+    # Source 1: data.gov.in Lasalgaon mandi (needs a free API key in env)
+    api_key = os.environ.get("DATA_GOV_API_KEY", "").strip()
+    if api_key:
+        try:
+            data = _http_get_json(
+                "https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d0070"
+                "?api-key=" + api_key +
+                "&format=json&filters[commodity]=Onion&filters[market]=Lasalgaon"
+                "&limit=1&sort[arrival_date]=desc")
+            recs = data.get("records") or []
+            if recs:
+                result = {
+                    "rate": float(str(recs[0].get("modal_price", "0")).replace(",", "")),
+                    "source": "Lasalgaon mandi, Maharashtra (data.gov.in)",
+                    "date_label": recs[0].get("arrival_date", ""),
+                    "approx": False,
+                }
+        except Exception as err:
+            print("data.gov.in price fetch failed:", err)
+
+    # Source 2: Agmarknet 2.0 public dashboard, All-India onion price (no key)
+    if result is None:
+        try:
+            today = datetime.date.today().isoformat()
+            data = _http_get_json(
+                "https://api.agmarknet.gov.in/v1/dashboard-default-data/"
+                "?dashboard=marketwise_price_arrival&date=" + today)
+            recs = (data.get("data") or {}).get("records") or []
+            onion = [r for r in recs if "onion" in str(r.get("cmdt_name", "")).lower()]
+            if onion and onion[0].get("as_on_price"):
+                result = {
+                    "rate": float(str(onion[0]["as_on_price"]).replace(",", "")),
+                    "source": "All-India average, Agmarknet (Govt. of India)",
+                    "date_label": onion[0].get("reported_date", ""),
+                    "approx": False,
+                }
+        except Exception as err:
+            print("Agmarknet price fetch failed:", err)
+
+    if result is not None:
+        # One clear source line: source, geography, data date
+        if "Lasalgaon" in result["source"]:
+            provider, geo = "data.gov.in", "Lasalgaon mandi, Maharashtra"
+        else:
+            provider, geo = "Agmarknet", "All-India average"
+        result["src_line"] = provider + " (Govt. of India) \u2022 " + geo + (
+            " \u2022 data dated " + result["date_label"] if result["date_label"] else "")
+        PRICE_CACHE["data"] = result
+        PRICE_CACHE["fetched_at"] = now
+    return result
+
+
+def price_estimate(pred_class):
+    """Return dict for the result card. Never raises; never invents a number."""
+    try:
+        p = get_mandi_price()
+        if p is None:
+            return {"unavailable": True}
+        factor = GRADE_FACTORS.get(pred_class, 0.0)
+        rate_str = "\u20b9{:,.0f} / quintal".format(p["rate"])
+        if factor == 0.0:
+            est_str = "Not sellable"
+        else:
+            est_str = "\u20b9{:,.0f} / quintal".format(round(p["rate"] * factor / 10) * 10)
+        note = ("Demo estimate using assumed grade factors: a " + DISPLAY_NAMES[pred_class].lower()
+                + " onion is valued at {:,.0f}%".format(factor * 100)
+                + " of the mandi rate. Not a guaranteed price.")
+        return {"unavailable": False, "rate_str": rate_str, "est_str": est_str,
+                "note": note, "src_line": p["src_line"]}
+    except Exception as err:
+        print("Price estimate skipped:", err)
+        return {"unavailable": True}
+
 # Load the AI model once, when the website starts
 print("Loading the onion model, please wait...")
 
@@ -124,7 +232,7 @@ PAGE = """
 <title>OnionGrade AI | Onion Quality Assessment</title>
 <style>
 :root{--green:#204f3b;--green-dark:#153b2b;--ink:#20372c;--muted:#627369;--paper:#f7f8f2;--line:#dfe5dc;--purple:#76516e;--lavender:#f1e9f0;--red:#a53942;--soft-red:#fcf0ee}
-*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:24px}body{margin:0;background:var(--paper);color:var(--ink);font-family:Inter,"Segoe UI",Arial,sans-serif;font-size:16px;line-height:1.6}a{color:inherit}button,input{font:inherit}button,a,label,input{-webkit-tap-highlight-color:transparent}a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid var(--purple);outline-offset:5px}.wrap{max-width:1180px;padding:0 36px;margin:auto}.nav{display:flex;align-items:center;justify-content:space-between;gap:24px;min-height:100px;border-bottom:1px solid var(--line)}.brand{text-decoration:none;display:flex;align-items:center;gap:12px;font-size:21px;font-weight:800;letter-spacing:-.7px}.logo{width:43px;height:43px;display:grid;place-items:center;background:var(--green);color:white;border-radius:14px}.logo svg{width:30px;height:30px}.brand b{color:var(--purple)}.nav-links{display:flex;align-items:center;gap:28px;font-size:13px;font-weight:650}.nav-links a{text-decoration:none}.nav-links a:hover{color:var(--purple)}.nav-pill{padding:9px 15px;background:#eaf0e5;border-radius:30px;color:var(--green);font-size:11px;letter-spacing:.8px;text-transform:uppercase}.hero{display:grid;grid-template-columns:1fr 1fr;gap:70px;padding:64px 0 60px;align-items:start}.eyebrow{font-size:11px;font-weight:800;letter-spacing:2px;text-transform:uppercase;color:var(--purple);margin:0 0 18px;display:flex;align-items:center;gap:10px}.eyebrow:before{content:"";height:1px;width:26px;background:var(--purple)}h1{font-size:clamp(42px,4.5vw,60px);line-height:1.1;letter-spacing:-2.5px;margin:0 0 22px;font-weight:750}h1 span{color:var(--purple)}.project-title{font-size:17px;line-height:1.6;font-weight:600;max-width:420px;margin:0 0 14px}.intro{color:var(--muted);font-size:15px;max-width:420px;margin:0}.steps{margin:30px 0 0;padding:0;list-style:none;display:flex;gap:20px;flex-wrap:wrap}.steps li{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--muted)}.steps span{border:1px solid #d2dbcd;width:25px;height:25px;border-radius:50%;display:grid;place-items:center;font-size:11px;color:var(--green);font-weight:700}.metric-row{margin-top:38px;padding-top:25px;border-top:1px solid var(--line);display:flex;gap:36px}.metric strong{display:block;font-size:31px;line-height:1.2;letter-spacing:-1px;font-weight:750}.metric small{color:var(--muted);font-size:11px}.model-note{font-size:11px;color:var(--muted);margin:14px 0 0;max-width:410px}.grader{background:white;border:1px solid var(--line);border-radius:24px;box-shadow:0 14px 45px #20372c0a;overflow:hidden}.card-heading{padding:23px 26px 18px;display:flex;justify-content:space-between;align-items:center;gap:12px}.card-heading h2{font-size:19px;margin:0;letter-spacing:-.5px}.tag{font-size:10px;color:var(--purple);background:var(--lavender);font-weight:750;border-radius:6px;padding:5px 9px;letter-spacing:.7px;white-space:nowrap}.form-body{padding:0 26px 23px}.upload{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:190px;text-align:center;border:1.5px dashed #b6c6b0;background:#f7faf4;border-radius:15px;padding:24px 16px;cursor:pointer;transition:background .2s,border-color .2s}.upload:hover,.upload:focus-within{background:#edf4e8;border-color:var(--green)}.upload input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}.camera{width:48px;height:48px;display:grid;place-items:center;background:#e6eedf;border-radius:15px;margin-bottom:13px;color:var(--green)}.camera svg{width:25px;height:25px}.upload strong{font-size:15px}.upload small{font-size:12px;color:var(--muted);margin-top:5px}.file-status{font-size:12px;color:var(--purple);margin:10px 0 0;overflow-wrap:anywhere}.submit{width:100%;border:0;border-radius:11px;background:var(--green);color:white;font-size:14px;font-weight:700;padding:15px 20px;margin-top:17px;display:flex;align-items:center;justify-content:center;gap:15px;cursor:pointer}.submit:hover{background:var(--green-dark)}.submit:disabled{opacity:.75;cursor:wait}.privacy{font-size:10px;color:var(--muted);text-align:center;margin:10px 0 0}.report{padding:24px 26px;background:#f1f6ed;border-top:1px solid var(--line)}.report.bad{background:var(--soft-red);--result-color:var(--red)}.report.good{--result-color:var(--green)}.report-label{font-size:10px;letter-spacing:1.6px;font-weight:800;text-transform:uppercase;color:var(--result-color);margin:0 0 15px}.result-top{display:flex;align-items:center;gap:19px}.preview{width:102px;height:112px;object-fit:contain;background:white;border-radius:12px;border:1px solid #20372c16;flex-shrink:0}.result-copy{flex:1;min-width:0}.grade{font-size:25px;line-height:1.25;font-weight:750;color:var(--result-color);margin:0 0 8px;letter-spacing:-.8px}.result-description{font-size:12px;color:var(--muted);margin:0}.confidence-label{display:flex;justify-content:space-between;font-size:12px;gap:8px;margin:20px 0 7px}.confidence-label strong{color:var(--result-color)}.bar{height:7px;background:#20372c13;border-radius:8px;overflow:hidden}.bar span{display:block;height:100%;background:var(--result-color);border-radius:8px}.report-note{font-size:10px;color:var(--muted);margin:13px 0 0}.empty-report{border-top:1px solid var(--line);padding:17px 26px;display:flex;gap:10px;align-items:center;background:#fafbf8;color:var(--muted);font-size:11px}.empty-dot{width:6px;height:6px;border-radius:50%;background:#9da995;flex-shrink:0}.error{margin:0 26px 23px;padding:12px 15px;background:var(--soft-red);border:1px solid #f1d2d0;border-radius:10px;color:var(--red);font-size:13px}.about{border-top:1px solid var(--line);padding:43px 0 48px}.section-head{display:flex;justify-content:space-between;gap:30px;align-items:start;margin-bottom:25px}.section-head h2{font-size:27px;letter-spacing:-1px;margin:0}.section-head p{max-width:440px;margin:0;color:var(--muted);font-size:13px}.features{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}.feature{background:#fff;border:1px solid var(--line);border-radius:15px;padding:23px}.feature-number{color:var(--purple);font-size:10px;font-weight:800;letter-spacing:1px}.feature h3{font-size:15px;letter-spacing:-.3px;margin:10px 0 8px}.feature p{font-size:12px;line-height:1.8;color:var(--muted);margin:0}.limits{font-size:11px;color:var(--muted);margin:19px 0 0;padding-left:13px;border-left:2px solid #c8b5c4}.footer{background:var(--green-dark);color:#ecf2e9}.footer-inner{padding:24px 0;display:flex;justify-content:space-between;gap:20px;align-items:center}.footer strong{font-size:13px;font-weight:600}.footer p{font-size:11px;margin:4px 0 0;color:#c0d0c2}.footer-guide{font-size:11px;color:#d0ddd1;text-align:right}
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:24px}body{margin:0;background:var(--paper);color:var(--ink);font-family:Inter,"Segoe UI",Arial,sans-serif;font-size:16px;line-height:1.6}a{color:inherit}button,input{font:inherit}button,a,label,input{-webkit-tap-highlight-color:transparent}a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid var(--purple);outline-offset:5px}.wrap{max-width:1180px;padding:0 36px;margin:auto}.nav{display:flex;align-items:center;justify-content:space-between;gap:24px;min-height:100px;border-bottom:1px solid var(--line)}.brand{text-decoration:none;display:flex;align-items:center;gap:12px;font-size:21px;font-weight:800;letter-spacing:-.7px}.logo{width:43px;height:43px;display:grid;place-items:center;background:var(--green);color:white;border-radius:14px}.logo svg{width:30px;height:30px}.brand b{color:var(--purple)}.nav-links{display:flex;align-items:center;gap:28px;font-size:13px;font-weight:650}.nav-links a{text-decoration:none}.nav-links a:hover{color:var(--purple)}.nav-pill{padding:9px 15px;background:#eaf0e5;border-radius:30px;color:var(--green);font-size:11px;letter-spacing:.8px;text-transform:uppercase}.hero{display:grid;grid-template-columns:1fr 1fr;gap:70px;padding:64px 0 60px;align-items:start}.eyebrow{font-size:11px;font-weight:800;letter-spacing:2px;text-transform:uppercase;color:var(--purple);margin:0 0 18px;display:flex;align-items:center;gap:10px}.eyebrow:before{content:"";height:1px;width:26px;background:var(--purple)}h1{font-size:clamp(42px,4.5vw,60px);line-height:1.1;letter-spacing:-2.5px;margin:0 0 22px;font-weight:750}h1 span{color:var(--purple)}.project-title{font-size:17px;line-height:1.6;font-weight:600;max-width:420px;margin:0 0 14px}.intro{color:var(--muted);font-size:15px;max-width:420px;margin:0}.steps{margin:30px 0 0;padding:0;list-style:none;display:flex;gap:20px;flex-wrap:wrap}.steps li{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--muted)}.steps span{border:1px solid #d2dbcd;width:25px;height:25px;border-radius:50%;display:grid;place-items:center;font-size:11px;color:var(--green);font-weight:700}.metric-row{margin-top:38px;padding-top:25px;border-top:1px solid var(--line);display:flex;gap:36px}.metric strong{display:block;font-size:31px;line-height:1.2;letter-spacing:-1px;font-weight:750}.metric small{color:var(--muted);font-size:11px}.model-note{font-size:11px;color:var(--muted);margin:14px 0 0;max-width:410px}.grader{background:white;border:1px solid var(--line);border-radius:24px;box-shadow:0 14px 45px #20372c0a;overflow:hidden}.card-heading{padding:23px 26px 18px;display:flex;justify-content:space-between;align-items:center;gap:12px}.card-heading h2{font-size:19px;margin:0;letter-spacing:-.5px}.tag{font-size:10px;color:var(--purple);background:var(--lavender);font-weight:750;border-radius:6px;padding:5px 9px;letter-spacing:.7px;white-space:nowrap}.form-body{padding:0 26px 23px}.upload{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:190px;text-align:center;border:1.5px dashed #b6c6b0;background:#f7faf4;border-radius:15px;padding:24px 16px;cursor:pointer;transition:background .2s,border-color .2s}.upload:hover,.upload:focus-within{background:#edf4e8;border-color:var(--green)}.upload input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}.camera{width:48px;height:48px;display:grid;place-items:center;background:#e6eedf;border-radius:15px;margin-bottom:13px;color:var(--green)}.camera svg{width:25px;height:25px}.upload strong{font-size:15px}.upload small{font-size:12px;color:var(--muted);margin-top:5px}.file-status{font-size:12px;color:var(--purple);margin:10px 0 0;overflow-wrap:anywhere}.submit{width:100%;border:0;border-radius:11px;background:var(--green);color:white;font-size:14px;font-weight:700;padding:15px 20px;margin-top:17px;display:flex;align-items:center;justify-content:center;gap:15px;cursor:pointer}.submit:hover{background:var(--green-dark)}.submit:disabled{opacity:.75;cursor:wait}.privacy{font-size:10px;color:var(--muted);text-align:center;margin:10px 0 0}.report{padding:24px 26px;background:#f1f6ed;border-top:1px solid var(--line)}.report.bad{background:var(--soft-red);--result-color:var(--red)}.report.good{--result-color:var(--green)}.report-label{font-size:10px;letter-spacing:1.6px;font-weight:800;text-transform:uppercase;color:var(--result-color);margin:0 0 15px}.result-top{display:flex;align-items:center;gap:19px}.preview{width:102px;height:112px;object-fit:contain;background:white;border-radius:12px;border:1px solid #20372c16;flex-shrink:0}.result-copy{flex:1;min-width:0}.grade{font-size:25px;line-height:1.25;font-weight:750;color:var(--result-color);margin:0 0 8px;letter-spacing:-.8px}.result-description{font-size:12px;color:var(--muted);margin:0}.confidence-label{display:flex;justify-content:space-between;font-size:12px;gap:8px;margin:20px 0 7px}.confidence-label strong{color:var(--result-color)}.bar{height:7px;background:#20372c13;border-radius:8px;overflow:hidden}.bar span{display:block;height:100%;background:var(--result-color);border-radius:8px}.mandi{margin-top:16px;padding:13px 15px;background:#fff;border:1px solid #20372c16;border-radius:12px}.mandi-row{display:flex;justify-content:space-between;gap:10px;font-size:12px}.mandi-row strong{color:var(--green);font-size:13px}.mandi-est{margin-top:6px;padding-top:7px;border-top:1px dashed #d2dbcd}.mandi-est strong{color:var(--purple);font-size:14px}.mandi-src{font-size:10px;color:var(--muted);margin:3px 0 0;font-weight:600}.mandi-note{font-size:10px;color:var(--muted);margin:8px 0 0}.report-note{font-size:10px;color:var(--muted);margin:13px 0 0}.empty-report{border-top:1px solid var(--line);padding:17px 26px;display:flex;gap:10px;align-items:center;background:#fafbf8;color:var(--muted);font-size:11px}.empty-dot{width:6px;height:6px;border-radius:50%;background:#9da995;flex-shrink:0}.error{margin:0 26px 23px;padding:12px 15px;background:var(--soft-red);border:1px solid #f1d2d0;border-radius:10px;color:var(--red);font-size:13px}.about{border-top:1px solid var(--line);padding:43px 0 48px}.section-head{display:flex;justify-content:space-between;gap:30px;align-items:start;margin-bottom:25px}.section-head h2{font-size:27px;letter-spacing:-1px;margin:0}.section-head p{max-width:440px;margin:0;color:var(--muted);font-size:13px}.features{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}.feature{background:#fff;border:1px solid var(--line);border-radius:15px;padding:23px}.feature-number{color:var(--purple);font-size:10px;font-weight:800;letter-spacing:1px}.feature h3{font-size:15px;letter-spacing:-.3px;margin:10px 0 8px}.feature p{font-size:12px;line-height:1.8;color:var(--muted);margin:0}.limits{font-size:11px;color:var(--muted);margin:19px 0 0;padding-left:13px;border-left:2px solid #c8b5c4}.footer{background:var(--green-dark);color:#ecf2e9}.footer-inner{padding:24px 0;display:flex;justify-content:space-between;gap:20px;align-items:center}.footer strong{font-size:13px;font-weight:600}.footer p{font-size:11px;margin:4px 0 0;color:#c0d0c2}.footer-guide{font-size:11px;color:#d0ddd1;text-align:right}
 @media(max-width:900px){.hero{gap:35px}h1{font-size:45px}.wrap{padding:0 25px}.nav-links{gap:18px}.nav-pill{display:none}.metric-row{gap:23px}.metric strong{font-size:28px}.grade{font-size:22px}}
 @media(max-width:680px){.wrap{padding:0 20px}.nav{min-height:78px;gap:12px}.brand{font-size:18px;gap:9px}.logo{width:35px;height:35px;border-radius:11px}.logo svg{width:25px}.nav-links{gap:15px;font-size:11px}.hero{grid-template-columns:1fr;gap:29px;padding:34px 0 36px}.eyebrow{font-size:9px;letter-spacing:1.6px;margin-bottom:15px}h1{font-size:43px;letter-spacing:-1.8px;max-width:400px;margin-bottom:17px}.project-title{font-size:15px;margin-bottom:11px;max-width:360px}.intro{font-size:13px}.steps{margin-top:23px;gap:17px}.steps li{font-size:11px}.metric-row{margin-top:24px;padding-top:18px;gap:35px}.metric strong{font-size:27px}.metric small{font-size:10px}.model-note{margin-top:10px;font-size:10px}.card-heading{padding:21px 21px 17px}.form-body{padding:0 21px 21px}.upload{min-height:180px}.report{padding:21px}.error{margin:0 21px 21px}.empty-report{padding:16px 21px}.section-head{display:block;margin-bottom:20px}.section-head h2{font-size:25px;margin-bottom:10px}.features{grid-template-columns:1fr;gap:12px}.feature{padding:20px}.feature h3{margin:6px 0}.about{padding:32px 0}.footer-inner{display:block;padding:24px 0}.footer-guide{text-align:left;margin-top:13px}.privacy{font-size:10px}}
 .nav-links .who{color:var(--muted);font-size:12px}.auth{max-width:440px;margin:48px auto 60px}.auth .grader{padding:8px 0 6px}.auth form{padding:0 26px 20px}.auth label.f{display:block;font-size:12px;font-weight:700;margin:14px 0 6px}.auth input[type=text],.auth input[type=password]{width:100%;padding:13px 14px;border:1px solid #cfd9ca;border-radius:10px;background:#fbfcf8;color:var(--ink);font-size:15px}.auth input:focus{outline:3px solid var(--lavender);border-color:var(--purple)}.auth .alt{padding:0 26px 22px;font-size:13px;color:var(--muted)}.auth .alt a{color:var(--purple);font-weight:700}.hist-head{display:flex;justify-content:space-between;align-items:end;gap:20px;flex-wrap:wrap;padding:42px 0 22px}.hist-head h1{font-size:34px;margin:0;letter-spacing:-1.2px}.hist-stats{display:flex;gap:26px;font-size:12px;color:var(--muted)}.hist-stats strong{display:block;font-size:24px;color:var(--ink);line-height:1.2}.hist-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px;padding-bottom:50px}.hist-item{background:#fff;border:1px solid var(--line);border-radius:16px;padding:16px}.hist-imgs{display:flex;gap:8px}.hist-imgs img{width:50%;aspect-ratio:1/1;object-fit:cover;border-radius:10px;border:1px solid var(--line)}.hist-meta{display:flex;justify-content:space-between;align-items:center;margin-top:12px;gap:8px}.badge{font-size:12px;font-weight:800;padding:4px 11px;border-radius:20px}.badge.good{background:#e6eedf;color:var(--green)}.badge.bad{background:var(--soft-red);color:var(--red)}.hist-time{font-size:11px;color:var(--muted);margin:6px 0 0}.hist-empty{border:1px dashed #b6c6b0;border-radius:16px;padding:40px 20px;text-align:center;color:var(--muted);margin-bottom:50px}.cam{margin-top:22px;padding-top:18px;border-top:1px solid #20372c16}.cam-title{font-size:10px;letter-spacing:1.6px;font-weight:800;text-transform:uppercase;color:var(--purple);margin:0 0 12px}.cam-pair{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:0}.cam-pair figure{margin:0}.cam-pair img{width:100%;border-radius:12px;border:1px solid #20372c16;background:#fff;display:block}.cam-pair figcaption{font-size:11px;color:var(--muted);text-align:center;margin-top:6px}.cam-note{font-size:12px;color:var(--ink);margin:12px 0 0}.saved-note{font-size:10px;color:var(--muted);margin:8px 0 0}
@@ -145,7 +253,7 @@ PAGE = """
 <p class="project-title">AI-Based Quality Assessment and Grading of Onions</p>
 <p class="intro">Turn a photo of an onion into a clear quality prediction, powered by deep learning.</p>
 <ol class="steps"><li><span>01</span> Take a photo</li><li><span>02</span> Run the model</li><li><span>03</span> View the grade</li></ol>
-<div class="metric-row" aria-label="Model test results"><div class="metric"><strong>95.8<span style="font-size:20px">%</span></strong><small>Test accuracy</small></div><div class="metric"><strong>1,203</strong><small>Unseen test photos</small></div><div class="metric"><strong>2</strong><small>Quality classes</small></div></div>
+<div class="metric-row" aria-label="Model test results"><div class="metric"><strong>93.3<span style="font-size:20px">%</span></strong><small>Validation accuracy</small></div><div class="metric"><strong>2,540</strong><small>Dataset photos</small></div><div class="metric"><strong>4</strong><small>Defect types</small></div></div>
 <p class="model-note">Evaluation results from the trained model. Real-world results can vary with lighting, framing and onion condition.</p>
 </div>
 <section id="grade" class="grader" aria-labelledby="grade-title">
@@ -163,7 +271,9 @@ PAGE = """
 <section class="report {{ css_class }}" aria-labelledby="result-title" aria-live="polite">
 <p class="report-label">Assessment complete</p>
 <div class="result-top"><img class="preview" src="data:image/jpeg;base64,{{ photo_b64 }}" alt="Uploaded onion used for this assessment"><div class="result-copy"><h3 class="grade" id="result-title">{{ result }}</h3><p class="result-description">{% if css_class == 'good' %}The model predicts a healthy onion.{% else %}The model detects: <strong>{{ grade }}</strong>. This onion is unhealthy.{% endif %}</p></div></div>
-<div class="confidence-label"><span>Model confidence</span><strong>{{ confidence }}%</strong></div><div class="bar" role="progressbar" aria-label="Prediction confidence" aria-valuenow="{{ confidence }}" aria-valuemin="0" aria-valuemax="100"><span style="width: {{ confidence }}%"></span></div>
+<div class="confidence-label"><span>Model confidence</span><strong>{{ confidence }}%</strong></div><div class="bar" role="progressbar" aria-label="Prediction confidence" aria-valuenow="{{ confidence }}" aria-valuemin="0" aria-valuemax="100"><span style="width: {{ confidence }}%"></span></div>{% if price %}
+<div class="mandi">{% if price.unavailable %}<p class="mandi-note">Mandi price unavailable right now. Please try again later.</p>{% else %}<div class="mandi-row"><span>Latest mandi rate</span><strong>{{ price.rate_str }}</strong></div><p class="mandi-src">{{ price.src_line }}</p><div class="mandi-row mandi-est"><span>Estimate for this grade</span><strong>{{ price.est_str }}</strong></div><p class="mandi-note">{{ price.note }}</p>{% endif %}</div>
+{% endif %}
 {% if heat_b64 %}<div class="cam"><p class="cam-title">Why this grade? Heatmap</p><figure class="cam-pair"><figure><img src="data:image/jpeg;base64,{{ base_b64 }}" alt="Onion photo as the model sees it"><figcaption>Photo</figcaption></figure><figure><img src="data:image/jpeg;base64,{{ heat_b64 }}" alt="Heatmap over the onion photo"><figcaption>Heatmap</figcaption></figure></figure><p class="cam-note">Highlighted areas show where the AI looked to decide. Covering the warm parts changes the result most.</p></div>{% endif %}
 {% if saved %}<p class="saved-note">Saved to <a href="/history">My History</a>.</p>{% endif %}
 <p class="report-note">Confidence is the model's score for its predicted class, not a guarantee of quality or food safety. Take another photo to assess again.</p>
@@ -177,10 +287,10 @@ PAGE = """
 <div class="section-head"><div><p class="eyebrow" style="margin-bottom:9px">Behind the prediction</p><h2 id="model-title">Small image. Deep learning.</h2></div><p>A deep-learning image classifier that learns visual patterns to tell healthy onions from three defect types.</p></div>
 <div class="features">
 <article class="feature"><span class="feature-number">01 / ARCHITECTURE</span><h3>Built on MobileNetV2</h3><p>A convolutional neural network processes each photo at 224 &#215; 224 pixels using the same preprocessing used during training.</p></article>
-<article class="feature"><span class="feature-number">02 / EVALUATION</span><h3>Tested on unseen photos</h3><p>The trained model achieved 95.8% test accuracy across 1,203 unseen photos. This is a test-set result, not a promise for every photo.</p></article>
+<article class="feature"><span class="feature-number">02 / EVALUATION</span><h3>Tested on unseen photos</h3><p>The trained model achieved 93.3% validation accuracy on the 4-class CepaMetric onion dataset. This is a validation-set result, not a promise for every photo.</p></article>
 <article class="feature"><span class="feature-number">03 / OUTPUT</span><h3>Four types. A clear score.</h3><p>Each assessment says Healthy or the exact defect - Black mold, Rotten or Sprouted - with a confidence score alongside your photo.</p></article>
 </div>
-<p class="limits">Project scope: image-based classification only. This version does not identify individual defects, assign commercial grades, or certify that an onion is safe to eat.</p>
+<p class="limits">Project scope: image-based classification only. This version does not assign commercial grades or certify that an onion is safe to eat.</p>
 </section>
 </main>
 </div>
@@ -605,6 +715,7 @@ def home():
         grade=grade,
         css_class=css_class,
         confidence=round(confidence, 1),
+        price=price_estimate(pred_class),
         photo_b64=photo_b64,
         base_b64=base_b64,
         heat_b64=heat_b64,
